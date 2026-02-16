@@ -1,0 +1,35 @@
+version: '3.8'
+
+services:
+  app:
+    build: .
+    container_name: mini-erp-app
+    restart: unless-stopped
+    environment:
+      - PORT=3000
+      - JWT_SECRET=${JWT_SECRET:-change-me-to-a-very-long-random-string-at-least-32-characters}
+      - NODE_ENV=production
+    volumes:
+      - app-data:/app/data
+      - app-uploads:/app/uploads
+    ports:
+      - "3000:3000"
+
+  # Uncomment below to add nginx with SSL (see DEPLOY.md)
+  # nginx:
+  #   image: nginx:alpine
+  #   container_name: mini-erp-nginx
+  #   restart: unless-stopped
+  #   ports:
+  #     - "80:80"
+  #     - "443:443"
+  #   volumes:
+  #     - ./nginx.conf:/etc/nginx/conf.d/default.conf
+  #     - ./certbot/conf:/etc/letsencrypt
+  #     - ./certbot/www:/var/www/certbot
+  #   depends_on:
+  #     - app
+
+volumes:
+  app-data:
+  app-uploads:

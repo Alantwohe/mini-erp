@@ -1,0 +1,1280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Mini ERP</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    * { font-family: 'Inter', sans-serif; }
+    .fade-in { animation: fadeIn 0.3s ease-in; }
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+    .sidebar-item:hover { background: rgba(255,255,255,0.1); }
+    .sidebar-item.active { background: rgba(255,255,255,0.15); border-left: 3px solid #60a5fa; }
+  </style>
+</head>
+<body class="bg-gray-50">
+<div id="root"></div>
+<script type="text/babel" data-type="module">
+const { useState, useEffect, useCallback, createContext, useContext } = React;
+
+// ═══════════════════════════════════════════════════════════════════
+//  API HELPER
+// ═══════════════════════════════════════════════════════════════════
+const API = {
+  token: localStorage.getItem('erp_token'),
+  setToken(t) { this.token = t; if (t) localStorage.setItem('erp_token', t); else localStorage.removeItem('erp_token'); },
+
+  async request(method, url, body) {
+    const opts = {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+    };
+    if (this.token) opts.headers['Authorization'] = `Bearer ${this.token}`;
+    if (body) opts.body = JSON.stringify(body);
+    const res = await fetch(`/api${url}`, opts);
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) {
+      throw new Error(`Server returned unexpected response (${res.status}). Check if the API is running.`);
+    }
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Request failed');
+    return data;
+  },
+
+  async upload(url, formData) {
+    const opts = { method: 'POST', body: formData, headers: {} };
+    if (this.token) opts.headers['Authorization'] = `Bearer ${this.token}`;
+    const res = await fetch(`/api${url}`, opts);
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) {
+      throw new Error(`Server returned unexpected response (${res.status}).`);
+    }
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Upload failed');
+    return data;
+  },
+
+  get: (url) => API.request('GET', url),
+  post: (url, body) => API.request('POST', url, body),
+  put: (url, body) => API.request('PUT', url, body),
+  patch: (url, body) => API.request('PATCH', url, body),
+  del: (url) => API.request('DELETE', url),
+};
+
+// ═══════════════════════════════════════════════════════════════════
+//  APP CONTEXT
+// ═══════════════════════════════════════════════════════════════════
+const AppContext = createContext();
+
+function AppProvider({ children }) {
+  const [user, setUser] = useState(null);
+  const [tenant, setTenant] = useState(null);
+  const [page, setPage] = useState('dashboard');
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    if (API.token) {
+      API.get('/auth/me').then(data => {
+        setUser(data.user);
+        setTenant(data.tenant);
+        if (!data.tenant.setup_completed) setPage('onboarding');
+      }).catch(() => {
+        API.setToken(null);
+      }).finally(() => setLoading(false));
+    } else {
+      setLoading(false);
+    }
+  }, []);
+
+  const login = async (email, password) => {
+    const data = await API.post('/auth/login', { email, password });
+    API.setToken(data.token);
+    setUser(data.user);
+    setTenant(data.tenant);
+    if (!data.tenant.setup_completed) setPage('onboarding');
+    else setPage('dashboard');
+  };
+
+  const register = async (email, password, full_name) => {
+    const data = await API.post('/auth/register', { email, password, full_name });
+    API.setToken(data.token);
+    setUser(data.user);
+    setTenant({ id: data.user.tenant_id, setup_completed: false, setup_step: 0 });
+    setPage('onboarding');
+  };
+
+  const logout = () => {
+    API.setToken(null);
+    setUser(null);
+    setTenant(null);
+    setPage('dashboard');
+  };
+
+  const completeSetup = (t) => {
+    setTenant({ ...tenant, ...t, setup_completed: true });
+    setPage('dashboard');
+  };
+
+  if (loading) return <div className="flex items-center justify-center h-screen"><div className="text-gray-400 text-lg">Loading...</div></div>;
+
+  return (
+    <AppContext.Provider value={{ user, tenant, page, setPage, login, register, logout, completeSetup }}>
+      {children}
+    </AppContext.Provider>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════
+//  SHARED COMPONENTS
+// ═══════════════════════════════════════════════════════════════════
+function Card({ title, children, action, className = '' }) {
+  return (
+    <div className={`bg-white rounded-xl border border-gray-200 ${className}`}>
+      {(title || action) && (
+        <div className="flex items-center justify-between px-6 py-4 border-b border-gray-100">
+          <h3 className="font-semibold text-gray-800">{title}</h3>
+          {action}
+        </div>
+      )}
+      <div className="p-6">{children}</div>
+    </div>
+  );
+}
+
+function Btn({ children, onClick, variant = 'primary', size = 'md', disabled, className = '', type = 'button' }) {
+  const base = 'rounded-lg font-medium transition-all inline-flex items-center gap-2 disabled:opacity-50';
+  const sizes = { sm: 'px-3 py-1.5 text-xs', md: 'px-4 py-2 text-sm', lg: 'px-6 py-3 text-base' };
+  const variants = {
+    primary: 'bg-blue-600 text-white hover:bg-blue-700 shadow-sm',
+    secondary: 'bg-gray-100 text-gray-700 hover:bg-gray-200',
+    danger: 'bg-red-50 text-red-600 hover:bg-red-100',
+    success: 'bg-emerald-600 text-white hover:bg-emerald-700',
+    ghost: 'text-gray-600 hover:bg-gray-100',
+  };
+  return <button type={type} onClick={onClick} disabled={disabled} className={`${base} ${sizes[size]} ${variants[variant]} ${className}`}>{children}</button>;
+}
+
+function Input({ label, ...props }) {
+  return (
+    <div>
+      {label && <label className="block text-sm font-medium text-gray-700 mb-1">{label}</label>}
+      <input {...props} className={`w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none ${props.className || ''}`} />
+    </div>
+  );
+}
+
+function Select({ label, options, ...props }) {
+  return (
+    <div>
+      {label && <label className="block text-sm font-medium text-gray-700 mb-1">{label}</label>}
+      <select {...props} className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none">
+        {options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+      </select>
+    </div>
+  );
+}
+
+function Badge({ children, color = 'gray' }) {
+  const colors = {
+    gray: 'bg-gray-100 text-gray-600', blue: 'bg-blue-100 text-blue-700',
+    green: 'bg-emerald-100 text-emerald-700', yellow: 'bg-amber-100 text-amber-700',
+    red: 'bg-red-100 text-red-700', purple: 'bg-purple-100 text-purple-700',
+  };
+  return <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${colors[color]}`}>{children}</span>;
+}
+
+function StatusBadge({ status }) {
+  const map = { draft: 'gray', confirmed: 'blue', delivered: 'purple', invoiced: 'green', received: 'purple', paid: 'green', sent: 'blue', overdue: 'red', cancelled: 'red' };
+  return <Badge color={map[status] || 'gray'}>{status}</Badge>;
+}
+
+function EmptyState({ icon, title, description, action }) {
+  return (
+    <div className="text-center py-12">
+      <div className="text-4xl mb-3">{icon}</div>
+      <h3 className="text-gray-600 font-medium mb-1">{title}</h3>
+      <p className="text-gray-400 text-sm mb-4">{description}</p>
+      {action}
+    </div>
+  );
+}
+
+function Modal({ title, onClose, children }) {
+  return (
+    <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4" onClick={onClose}>
+      <div className="bg-white rounded-xl shadow-xl w-full max-w-lg max-h-[90vh] overflow-auto fade-in" onClick={e => e.stopPropagation()}>
+        <div className="flex items-center justify-between px-6 py-4 border-b">
+          <h3 className="font-semibold text-lg">{title}</h3>
+          <button onClick={onClose} className="text-gray-400 hover:text-gray-600 text-xl">&times;</button>
+        </div>
+        <div className="p-6">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+function fmt(n) { return new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n || 0); }
+
+// ═══════════════════════════════════════════════════════════════════
+//  AUTH PAGE
+// ═══════════════════════════════════════════════════════════════════
+function AuthPage() {
+  const { login, register } = useContext(AppContext);
+  const [mode, setMode] = useState('login');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [name, setName] = useState('');
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setError('');
+    setLoading(true);
+    try {
+      if (mode === 'login') await login(email, password);
+      else await register(email, password, name);
+    } catch (err) {
+      setError(err.message);
+    }
+    setLoading(false);
+  };
+
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-slate-900 via-blue-900 to-slate-900 flex items-center justify-center p-4">
+      <div className="w-full max-w-md">
+        <div className="text-center mb-8">
+          <div className="inline-flex items-center gap-3 mb-2">
+            <div className="w-10 h-10 rounded-lg bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center text-white text-xl">⚡</div>
+            <h1 className="text-3xl font-bold text-white">Mini ERP</h1>
+          </div>
+          <p className="text-blue-200/70 text-sm">Your business, simplified</p>
+        </div>
+        <div className="bg-white rounded-2xl shadow-2xl p-8">
+          <div className="flex bg-gray-100 rounded-lg p-1 mb-6">
+            <button onClick={() => setMode('login')} className={`flex-1 py-2 text-sm font-medium rounded-md transition ${mode === 'login' ? 'bg-white shadow text-gray-800' : 'text-gray-500'}`}>Sign In</button>
+            <button onClick={() => setMode('register')} className={`flex-1 py-2 text-sm font-medium rounded-md transition ${mode === 'register' ? 'bg-white shadow text-gray-800' : 'text-gray-500'}`}>Register</button>
+          </div>
+          {error && <div className="bg-red-50 text-red-600 text-sm rounded-lg px-4 py-2 mb-4">{error}</div>}
+          <form onSubmit={handleSubmit} className="space-y-4">
+            {mode === 'register' && <Input label="Full Name" value={name} onChange={e => setName(e.target.value)} placeholder="John Doe" />}
+            <Input label="Email" type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="you@company.com" required />
+            <Input label="Password" type="password" value={password} onChange={e => setPassword(e.target.value)} placeholder="Min 6 characters" required />
+            <Btn type="submit" disabled={loading} className="w-full justify-center">{loading ? 'Please wait...' : mode === 'login' ? 'Sign In' : 'Create Account'}</Btn>
+          </form>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════
+//  ONBOARDING WIZARD
+// ═══════════════════════════════════════════════════════════════════
+function OnboardingPage() {
+  const { completeSetup, logout } = useContext(AppContext);
+  const [step, setStep] = useState(0);
+  const [uploading, setUploading] = useState(false);
+  const [extracted, setExtracted] = useState({});
+  const [form, setForm] = useState({
+    company_name: '', address: '', tax_id: '', country: 'US', currency: 'USD',
+    industry: 'general', fiscal_year_start: 1,
+  });
+  const [error, setError] = useState('');
+
+  const updateForm = (k, v) => setForm({ ...form, [k]: v });
+
+  const handleUpload = async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    setUploading(true);
+    setError('');
+    try {
+      const fd = new FormData();
+      fd.append('invoice', file);
+      const result = await API.upload('/onboarding/upload-invoice', fd);
+      setExtracted(result.extracted || {});
+      setForm(f => ({
+        ...f,
+        company_name: result.extracted.company_name || f.company_name,
+        tax_id: result.extracted.tax_id || f.tax_id,
+        currency: result.extracted.currency || f.currency,
+        country: result.extracted.country || f.country,
+      }));
+      setStep(1);
+    } catch (err) {
+      setError(err.message);
+    }
+    setUploading(false);
+  };
+
+  const handleComplete = async () => {
+    try {
+      await API.put('/onboarding/setup', form);
+      await API.post('/onboarding/setup/complete');
+      completeSetup({ company_name: form.company_name, currency: form.currency });
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const industries = [
+    { value: 'general', label: 'General / Other' }, { value: 'retail', label: 'Retail & E-Commerce' },
+    { value: 'manufacturing', label: 'Manufacturing' }, { value: 'services', label: 'Professional Services' },
+    { value: 'technology', label: 'Technology / SaaS' }, { value: 'wholesale', label: 'Wholesale & Distribution' },
+    { value: 'construction', label: 'Construction' }, { value: 'food', label: 'Food & Beverage' },
+  ];
+
+  const currencies = [
+    { value: 'USD', label: 'USD - US Dollar' }, { value: 'EUR', label: 'EUR - Euro' },
+    { value: 'GBP', label: 'GBP - British Pound' }, { value: 'CHF', label: 'CHF - Swiss Franc' },
+    { value: 'JPY', label: 'JPY - Japanese Yen' }, { value: 'CNY', label: 'CNY - Chinese Yuan' },
+    { value: 'INR', label: 'INR - Indian Rupee' }, { value: 'CAD', label: 'CAD - Canadian Dollar' },
+    { value: 'AUD', label: 'AUD - Australian Dollar' }, { value: 'SGD', label: 'SGD - Singapore Dollar' },
+  ];
+
+  const countries = [
+    { value: 'US', label: 'United States' }, { value: 'DE', label: 'Germany' },
+    { value: 'GB', label: 'United Kingdom' }, { value: 'FR', label: 'France' },
+    { value: 'CH', label: 'Switzerland' }, { value: 'JP', label: 'Japan' },
+    { value: 'CN', label: 'China' }, { value: 'IN', label: 'India' },
+    { value: 'SG', label: 'Singapore' }, { value: 'CA', label: 'Canada' },
+    { value: 'AU', label: 'Australia' }, { value: 'IT', label: 'Italy' },
+    { value: 'ES', label: 'Spain' }, { value: 'NL', label: 'Netherlands' },
+    { value: 'BR', label: 'Brazil' }, { value: 'MX', label: 'Mexico' },
+  ];
+
+  const steps = [
+    // Step 0: Upload invoice
+    <div key="0" className="text-center fade-in">
+      <div className="text-5xl mb-4">📄</div>
+      <h2 className="text-xl font-semibold mb-2">Upload an Invoice</h2>
+      <p className="text-gray-500 text-sm mb-6">We'll scan it to auto-detect your company details. You can also skip this step.</p>
+      <div className="border-2 border-dashed border-gray-300 rounded-xl p-10 mb-4 hover:border-blue-400 transition">
+        <input type="file" accept=".pdf,.png,.jpg,.jpeg" onChange={handleUpload} className="hidden" id="invoice-upload" />
+        <label htmlFor="invoice-upload" className="cursor-pointer">
+          {uploading
+            ? <div className="text-blue-500">Scanning invoice...</div>
+            : <div><div className="text-gray-400 text-3xl mb-2">📎</div><div className="text-gray-500 text-sm">Click to upload PDF or image</div></div>
+          }
+        </label>
+      </div>
+      <Btn variant="ghost" onClick={() => setStep(1)}>Skip — I'll enter manually</Btn>
+    </div>,
+
+    // Step 1: Company info
+    <div key="1" className="fade-in">
+      <h2 className="text-xl font-semibold mb-1">Company Information</h2>
+      <p className="text-gray-500 text-sm mb-6">
+        {Object.keys(extracted).length > 0
+          ? "We extracted some data from your invoice. Please review and correct."
+          : "Tell us about your company."}
+      </p>
+      <div className="space-y-4">
+        <Input label="Company Name" value={form.company_name} onChange={e => updateForm('company_name', e.target.value)} placeholder="Acme Corp" required />
+        <Input label="Address" value={form.address} onChange={e => updateForm('address', e.target.value)} placeholder="123 Business St, City" />
+        <Input label="Tax ID / VAT Number" value={form.tax_id} onChange={e => updateForm('tax_id', e.target.value)} placeholder="e.g. DE123456789" />
+        <div className="grid grid-cols-2 gap-4">
+          <Select label="Country" value={form.country} onChange={e => updateForm('country', e.target.value)} options={countries} />
+          <Select label="Currency" value={form.currency} onChange={e => updateForm('currency', e.target.value)} options={currencies} />
+        </div>
+      </div>
+      <div className="flex gap-3 mt-6">
+        <Btn variant="secondary" onClick={() => setStep(0)}>Back</Btn>
+        <Btn onClick={() => { if (!form.company_name) { setError('Company name is required'); return; } setError(''); setStep(2); }}>Continue</Btn>
+      </div>
+    </div>,
+
+    // Step 2: Business configuration
+    <div key="2" className="fade-in">
+      <h2 className="text-xl font-semibold mb-1">Business Configuration</h2>
+      <p className="text-gray-500 text-sm mb-6">This helps us set up the right chart of accounts and defaults.</p>
+      <div className="space-y-4">
+        <Select label="Industry" value={form.industry} onChange={e => updateForm('industry', e.target.value)} options={industries} />
+        <Select label="Fiscal Year Starts" value={form.fiscal_year_start} onChange={e => updateForm('fiscal_year_start', parseInt(e.target.value))} options={[
+          {value:1,label:'January'},{value:2,label:'February'},{value:3,label:'March'},{value:4,label:'April'},
+          {value:5,label:'May'},{value:6,label:'June'},{value:7,label:'July'},{value:8,label:'August'},
+          {value:9,label:'September'},{value:10,label:'October'},{value:11,label:'November'},{value:12,label:'December'},
+        ]} />
+      </div>
+      <div className="flex gap-3 mt-6">
+        <Btn variant="secondary" onClick={() => setStep(1)}>Back</Btn>
+        <Btn onClick={() => setStep(3)}>Continue</Btn>
+      </div>
+    </div>,
+
+    // Step 3: Confirm & go
+    <div key="3" className="fade-in text-center">
+      <div className="text-5xl mb-4">🚀</div>
+      <h2 className="text-xl font-semibold mb-2">Ready to Launch!</h2>
+      <p className="text-gray-500 text-sm mb-6">We'll create your ERP system with:</p>
+      <div className="bg-gray-50 rounded-lg p-4 text-left text-sm space-y-2 mb-6">
+        <div><span className="font-medium text-gray-600">Company:</span> {form.company_name}</div>
+        <div><span className="font-medium text-gray-600">Country:</span> {form.country} &middot; <span className="font-medium text-gray-600">Currency:</span> {form.currency}</div>
+        <div><span className="font-medium text-gray-600">Industry:</span> {form.industry}</div>
+        <div className="pt-2 border-t text-gray-500">✅ Chart of Accounts &middot; ✅ Sales & Procurement &middot; ✅ Accounting</div>
+      </div>
+      <div className="flex gap-3 justify-center">
+        <Btn variant="secondary" onClick={() => setStep(2)}>Back</Btn>
+        <Btn variant="success" onClick={handleComplete}>🎉 Launch My ERP</Btn>
+      </div>
+    </div>,
+  ];
+
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-slate-900 via-blue-900 to-slate-900 flex items-center justify-center p-4">
+      <div className="w-full max-w-lg">
+        <div className="flex items-center justify-between mb-6">
+          <div className="flex items-center gap-2">
+            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center text-white text-sm">⚡</div>
+            <span className="text-white font-semibold">Mini ERP Setup</span>
+          </div>
+          <button onClick={logout} className="text-blue-300 text-sm hover:text-white">Sign out</button>
+        </div>
+        {/* Progress */}
+        <div className="flex gap-2 mb-6">
+          {['Upload', 'Company', 'Configure', 'Launch'].map((s, i) => (
+            <div key={i} className="flex-1">
+              <div className={`h-1.5 rounded-full ${i <= step ? 'bg-blue-400' : 'bg-white/20'}`} />
+              <div className={`text-xs mt-1 ${i <= step ? 'text-blue-300' : 'text-white/30'}`}>{s}</div>
+            </div>
+          ))}
+        </div>
+        <div className="bg-white rounded-2xl shadow-2xl p-8">
+          {error && <div className="bg-red-50 text-red-600 text-sm rounded-lg px-4 py-2 mb-4">{error}</div>}
+          {steps[step]}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════
+//  SIDEBAR
+// ═══════════════════════════════════════════════════════════════════
+function Sidebar() {
+  const { page, setPage, tenant, logout } = useContext(AppContext);
+  const items = [
+    { id: 'dashboard', icon: '📊', label: 'Dashboard' },
+    { id: 'customers', icon: '👥', label: 'Customers' },
+    { id: 'suppliers', icon: '🏭', label: 'Suppliers' },
+    { id: 'products', icon: '📦', label: 'Products' },
+    { id: 'divider1' },
+    { id: 'sales-orders', icon: '💰', label: 'Sales Orders' },
+    { id: 'purchase-orders', icon: '🛒', label: 'Purchase Orders' },
+    { id: 'divider2' },
+    { id: 'invoices', icon: '📄', label: 'Invoices' },
+    { id: 'journal', icon: '📒', label: 'Journal Entries' },
+    { id: 'reports', icon: '📈', label: 'Reports' },
+  ];
+
+  return (
+    <div className="w-60 bg-slate-900 text-white flex flex-col h-screen fixed left-0 top-0">
+      <div className="px-5 py-5 border-b border-white/10">
+        <div className="flex items-center gap-2">
+          <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center text-sm">⚡</div>
+          <div>
+            <div className="font-semibold text-sm">{tenant?.company_name || 'Mini ERP'}</div>
+            <div className="text-[10px] text-blue-300/70">POC Edition</div>
+          </div>
+        </div>
+      </div>
+      <nav className="flex-1 py-3 overflow-auto">
+        {items.map(item =>
+          item.id.startsWith('divider') ? (
+            <div key={item.id} className="border-t border-white/10 my-2 mx-4" />
+          ) : (
+            <button key={item.id} onClick={() => setPage(item.id)}
+              className={`sidebar-item w-full text-left px-5 py-2.5 flex items-center gap-3 text-sm transition ${page === item.id ? 'active bg-white/15 text-white' : 'text-gray-400 hover:text-white'}`}>
+              <span>{item.icon}</span> {item.label}
+            </button>
+          )
+        )}
+      </nav>
+      <div className="p-4 border-t border-white/10">
+        <button onClick={logout} className="text-gray-400 hover:text-white text-sm flex items-center gap-2 w-full">🚪 Sign Out</button>
+      </div>
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════
+//  DASHBOARD
+// ═══════════════════════════════════════════════════════════════════
+function DashboardPage() {
+  const { tenant } = useContext(AppContext);
+  const [kpis, setKpis] = useState(null);
+  useEffect(() => { API.get('/accounting/reports/dashboard').then(setKpis).catch(console.error); }, []);
+
+  if (!kpis) return <div className="text-gray-400">Loading dashboard...</div>;
+
+  const cards = [
+    { label: 'Sales Orders', value: kpis.sales_orders.count, sub: `${fmt(kpis.sales_orders.total)} total`, icon: '💰', color: 'blue' },
+    { label: 'Purchase Orders', value: kpis.purchase_orders.count, sub: `${fmt(kpis.purchase_orders.total)} total`, icon: '🛒', color: 'amber' },
+    { label: 'Receivable', value: fmt(kpis.accounts_receivable), sub: 'Outstanding AR', icon: '📥', color: 'emerald' },
+    { label: 'Payable', value: fmt(kpis.accounts_payable), sub: 'Outstanding AP', icon: '📤', color: 'red' },
+    { label: 'Customers', value: kpis.customers, sub: 'Active', icon: '👥', color: 'purple' },
+    { label: 'Suppliers', value: kpis.suppliers, sub: 'Active', icon: '🏭', color: 'cyan' },
+  ];
+
+  return (
+    <div className="fade-in">
+      <h1 className="text-2xl font-bold text-gray-800 mb-1">Dashboard</h1>
+      <p className="text-gray-500 text-sm mb-6">Welcome to {tenant?.company_name || 'Mini ERP'}</p>
+      <div className="grid grid-cols-3 gap-4 mb-6">
+        {cards.map((c, i) => (
+          <div key={i} className="bg-white rounded-xl border border-gray-200 p-5">
+            <div className="flex items-center justify-between mb-3">
+              <span className="text-2xl">{c.icon}</span>
+              <span className="text-xs text-gray-400">{c.label}</span>
+            </div>
+            <div className="text-2xl font-bold text-gray-800">{c.value}</div>
+            <div className="text-xs text-gray-400 mt-0.5">{c.sub}</div>
+          </div>
+        ))}
+      </div>
+      <div className="bg-blue-50 rounded-xl border border-blue-200 p-5">
+        <h3 className="font-semibold text-blue-800 mb-1">🎉 Your Mini ERP is Running!</h3>
+        <p className="text-blue-600 text-sm">Start by creating customers, products, and your first sales order. Use the sidebar to navigate between modules.</p>
+      </div>
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════
+//  GENERIC CRUD LIST (used for Customers, Suppliers, Products)
+// ═══════════════════════════════════════════════════════════════════
+function CrudPage({ entityName, apiPath, icon, fields, columns }) {
+  const [items, setItems] = useState([]);
+  const [showForm, setShowForm] = useState(false);
+  const [editing, setEditing] = useState(null);
+  const [form, setForm] = useState({});
+
+  const load = () => API.get(apiPath).then(setItems).catch(console.error);
+  useEffect(() => { load(); }, []);
+
+  const openNew = () => { setEditing(null); setForm({}); setShowForm(true); };
+  const openEdit = (item) => { setEditing(item); setForm({ ...item }); setShowForm(true); };
+
+  const handleSave = async () => {
+    try {
+      if (editing) await API.put(`${apiPath}/${editing.id}`, form);
+      else await API.post(apiPath, form);
+      setShowForm(false);
+      load();
+    } catch (err) { alert(err.message); }
+  };
+
+  const handleDelete = async (id) => {
+    if (!confirm('Delete this item?')) return;
+    await API.del(`${apiPath}/${id}`);
+    load();
+  };
+
+  return (
+    <div className="fade-in">
+      <div className="flex items-center justify-between mb-6">
+        <h1 className="text-2xl font-bold text-gray-800">{icon} {entityName}s</h1>
+        <Btn onClick={openNew}>+ New {entityName}</Btn>
+      </div>
+
+      {items.length === 0 ? (
+        <Card><EmptyState icon={icon} title={`No ${entityName.toLowerCase()}s yet`} description={`Create your first ${entityName.toLowerCase()} to get started.`} action={<Btn onClick={openNew}>+ Add {entityName}</Btn>} /></Card>
+      ) : (
+        <Card>
+          <table className="w-full text-sm">
+            <thead><tr className="border-b">{columns.map(c => <th key={c.key} className="text-left py-2 text-gray-500 font-medium">{c.label}</th>)}<th></th></tr></thead>
+            <tbody>
+              {items.map(item => (
+                <tr key={item.id} className="border-b border-gray-50 hover:bg-gray-50 cursor-pointer" onClick={() => openEdit(item)}>
+                  {columns.map(c => <td key={c.key} className="py-3">{c.render ? c.render(item[c.key], item) : item[c.key]}</td>)}
+                  <td className="text-right">
+                    <Btn variant="danger" size="sm" onClick={(e) => { e.stopPropagation(); handleDelete(item.id); }}>✕</Btn>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Card>
+      )}
+
+      {showForm && (
+        <Modal title={editing ? `Edit ${entityName}` : `New ${entityName}`} onClose={() => setShowForm(false)}>
+          <div className="space-y-4">
+            {fields.map(f => (
+              f.type === 'select'
+                ? <Select key={f.key} label={f.label} value={form[f.key] || ''} onChange={e => setForm({...form, [f.key]: e.target.value})} options={f.options} />
+                : <Input key={f.key} label={f.label} type={f.type || 'text'} value={form[f.key] || ''} onChange={e => setForm({...form, [f.key]: f.type === 'number' ? parseFloat(e.target.value) || 0 : e.target.value})} placeholder={f.placeholder} />
+            ))}
+          </div>
+          <div className="flex gap-3 mt-6">
+            <Btn variant="secondary" onClick={() => setShowForm(false)}>Cancel</Btn>
+            <Btn onClick={handleSave}>{editing ? 'Update' : 'Create'}</Btn>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+function CustomersPage() {
+  return <CrudPage entityName="Customer" apiPath="/customers" icon="👥"
+    fields={[
+      { key: 'name', label: 'Name', placeholder: 'Customer name' },
+      { key: 'email', label: 'Email', placeholder: 'email@example.com' },
+      { key: 'phone', label: 'Phone', placeholder: '+1 234 567 8900' },
+      { key: 'address', label: 'Address', placeholder: '123 Main St' },
+      { key: 'tax_id', label: 'Tax ID', placeholder: 'Tax ID / VAT' },
+      { key: 'payment_terms', label: 'Payment Terms (days)', type: 'number', placeholder: '30' },
+    ]}
+    columns={[
+      { key: 'name', label: 'Name' },
+      { key: 'email', label: 'Email' },
+      { key: 'phone', label: 'Phone' },
+      { key: 'payment_terms', label: 'Terms', render: v => `${v} days` },
+    ]}
+  />;
+}
+
+function SuppliersPage() {
+  return <CrudPage entityName="Supplier" apiPath="/suppliers" icon="🏭"
+    fields={[
+      { key: 'name', label: 'Name', placeholder: 'Supplier name' },
+      { key: 'email', label: 'Email', placeholder: 'email@example.com' },
+      { key: 'phone', label: 'Phone', placeholder: '+1 234 567 8900' },
+      { key: 'address', label: 'Address', placeholder: '456 Vendor Ave' },
+      { key: 'tax_id', label: 'Tax ID', placeholder: 'Tax ID / VAT' },
+      { key: 'payment_terms', label: 'Payment Terms (days)', type: 'number', placeholder: '30' },
+    ]}
+    columns={[
+      { key: 'name', label: 'Name' },
+      { key: 'email', label: 'Email' },
+      { key: 'phone', label: 'Phone' },
+      { key: 'payment_terms', label: 'Terms', render: v => `${v} days` },
+    ]}
+  />;
+}
+
+function ProductsPage() {
+  return <CrudPage entityName="Product" apiPath="/products" icon="📦"
+    fields={[
+      { key: 'sku', label: 'SKU', placeholder: 'PROD-001' },
+      { key: 'name', label: 'Name', placeholder: 'Product name' },
+      { key: 'description', label: 'Description', placeholder: 'Product description' },
+      { key: 'unit_price', label: 'Selling Price', type: 'number', placeholder: '0.00' },
+      { key: 'cost_price', label: 'Cost Price', type: 'number', placeholder: '0.00' },
+      { key: 'uom', label: 'Unit', type: 'select', options: [{value:'EA',label:'Each'},{value:'KG',label:'Kilogram'},{value:'L',label:'Liter'},{value:'M',label:'Meter'},{value:'HR',label:'Hour'},{value:'BOX',label:'Box'}] },
+    ]}
+    columns={[
+      { key: 'sku', label: 'SKU' },
+      { key: 'name', label: 'Name' },
+      { key: 'unit_price', label: 'Price', render: v => fmt(v) },
+      { key: 'cost_price', label: 'Cost', render: v => fmt(v) },
+      { key: 'uom', label: 'UoM' },
+    ]}
+  />;
+}
+
+// ═══════════════════════════════════════════════════════════════════
+//  SALES ORDERS
+// ═══════════════════════════════════════════════════════════════════
+function SalesOrdersPage() {
+  const [orders, setOrders] = useState([]);
+  const [customers, setCustomers] = useState([]);
+  const [products, setProducts] = useState([]);
+  const [showForm, setShowForm] = useState(false);
+  const [form, setForm] = useState({ customer_id: '', order_date: new Date().toISOString().split('T')[0], items: [] });
+
+  const load = () => {
+    API.get('/sales-orders').then(setOrders);
+    API.get('/customers').then(setCustomers);
+    API.get('/products').then(setProducts);
+  };
+  useEffect(() => { load(); }, []);
+
+  const addItem = () => setForm({ ...form, items: [...form.items, { product_id: '', product_name: '', quantity: 1, unit_price: 0, tax_rate: 0 }] });
+  const removeItem = (i) => setForm({ ...form, items: form.items.filter((_, idx) => idx !== i) });
+  const updateItem = (i, field, value) => {
+    const items = [...form.items];
+    items[i] = { ...items[i], [field]: value };
+    if (field === 'product_id' && value) {
+      const p = products.find(p => p.id === value);
+      if (p) { items[i].product_name = p.name; items[i].unit_price = p.unit_price; }
+    }
+    setForm({ ...form, items });
+  };
+
+  const handleSave = async () => {
+    try {
+      await API.post('/sales-orders', form);
+      setShowForm(false);
+      load();
+    } catch (err) { alert(err.message); }
+  };
+
+  const [notification, setNotification] = useState(null);
+
+  const handleStatus = async (id, status) => {
+    try {
+      const result = await API.patch(`/sales-orders/${id}/status`, { status });
+      if (result.invoice_number) {
+        setNotification(`✅ Delivered! Invoice ${result.invoice_number} created and accounting posted (${result.journal_entries} journal entries).`);
+        setTimeout(() => setNotification(null), 6000);
+      }
+      load();
+    } catch (err) { alert(err.message); }
+  };
+
+  const itemsTotal = form.items.reduce((s, i) => s + (i.quantity * i.unit_price), 0);
+
+  return (
+    <div className="fade-in">
+      <div className="flex items-center justify-between mb-6">
+        <h1 className="text-2xl font-bold text-gray-800">💰 Sales Orders</h1>
+        <Btn onClick={() => { setForm({ customer_id: '', order_date: new Date().toISOString().split('T')[0], items: [] }); setShowForm(true); }}>+ New Sales Order</Btn>
+      </div>
+
+      {notification && (
+        <div className="bg-emerald-50 border border-emerald-200 text-emerald-700 text-sm rounded-xl px-5 py-3 mb-4 flex items-center justify-between fade-in">
+          <span>{notification}</span>
+          <button onClick={() => setNotification(null)} className="text-emerald-400 hover:text-emerald-600 ml-4">✕</button>
+        </div>
+      )}
+
+      {orders.length === 0 ? (
+        <Card><EmptyState icon="💰" title="No sales orders yet" description="Create your first sales order." action={<Btn onClick={() => setShowForm(true)}>+ Create Order</Btn>} /></Card>
+      ) : (
+        <Card>
+          <table className="w-full text-sm">
+            <thead><tr className="border-b">
+              <th className="text-left py-2 text-gray-500 font-medium">Order #</th>
+              <th className="text-left py-2 text-gray-500 font-medium">Customer</th>
+              <th className="text-left py-2 text-gray-500 font-medium">Date</th>
+              <th className="text-left py-2 text-gray-500 font-medium">Total</th>
+              <th className="text-left py-2 text-gray-500 font-medium">Status</th>
+              <th></th>
+            </tr></thead>
+            <tbody>
+              {orders.map(o => (
+                <tr key={o.id} className="border-b border-gray-50 hover:bg-gray-50">
+                  <td className="py-3 font-medium">{o.order_number}</td>
+                  <td>{o.customer_name}</td>
+                  <td>{o.order_date}</td>
+                  <td className="font-medium">{fmt(o.total)}</td>
+                  <td><StatusBadge status={o.status} /></td>
+                  <td className="text-right space-x-2">
+                    {o.status === 'draft' && <Btn variant="secondary" size="sm" onClick={() => handleStatus(o.id, 'confirmed')}>Confirm</Btn>}
+                    {o.status === 'confirmed' && <Btn variant="success" size="sm" onClick={() => handleStatus(o.id, 'delivered')}>Deliver & Invoice</Btn>}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Card>
+      )}
+
+      {showForm && (
+        <Modal title="New Sales Order" onClose={() => setShowForm(false)}>
+          <div className="space-y-4">
+            <Select label="Customer" value={form.customer_id} onChange={e => setForm({...form, customer_id: e.target.value})}
+              options={[{value:'',label:'Select customer...'}, ...customers.map(c => ({value:c.id, label:c.name}))]} />
+            <Input label="Order Date" type="date" value={form.order_date} onChange={e => setForm({...form, order_date: e.target.value})} />
+            <div>
+              <div className="flex items-center justify-between mb-2">
+                <label className="text-sm font-medium text-gray-700">Line Items</label>
+                <Btn variant="ghost" size="sm" onClick={addItem}>+ Add Item</Btn>
+              </div>
+              {form.items.map((item, i) => (
+                <div key={i} className="flex gap-2 mb-2 items-end">
+                  <div className="flex-1">
+                    <select className="w-full border rounded-lg px-2 py-1.5 text-sm" value={item.product_id} onChange={e => updateItem(i, 'product_id', e.target.value)}>
+                      <option value="">Select product...</option>
+                      {products.map(p => <option key={p.id} value={p.id}>{p.name} ({fmt(p.unit_price)})</option>)}
+                    </select>
+                  </div>
+                  <input type="number" className="w-16 border rounded-lg px-2 py-1.5 text-sm" placeholder="Qty" value={item.quantity} onChange={e => updateItem(i, 'quantity', parseFloat(e.target.value)||0)} />
+                  <input type="number" className="w-24 border rounded-lg px-2 py-1.5 text-sm" placeholder="Price" value={item.unit_price} onChange={e => updateItem(i, 'unit_price', parseFloat(e.target.value)||0)} />
+                  <span className="text-sm text-gray-500 w-20 text-right">{fmt(item.quantity * item.unit_price)}</span>
+                  <button onClick={() => removeItem(i)} className="text-red-400 hover:text-red-600">✕</button>
+                </div>
+              ))}
+              <div className="text-right font-semibold mt-2">Total: {fmt(itemsTotal)}</div>
+            </div>
+          </div>
+          <div className="flex gap-3 mt-6">
+            <Btn variant="secondary" onClick={() => setShowForm(false)}>Cancel</Btn>
+            <Btn onClick={handleSave} disabled={!form.customer_id || form.items.length === 0}>Create Order</Btn>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════
+//  PURCHASE ORDERS
+// ═══════════════════════════════════════════════════════════════════
+function PurchaseOrdersPage() {
+  const [orders, setOrders] = useState([]);
+  const [suppliers, setSuppliers] = useState([]);
+  const [products, setProducts] = useState([]);
+  const [showForm, setShowForm] = useState(false);
+  const [form, setForm] = useState({ supplier_id: '', order_date: new Date().toISOString().split('T')[0], items: [] });
+
+  const load = () => {
+    API.get('/purchase-orders').then(setOrders);
+    API.get('/suppliers').then(setSuppliers);
+    API.get('/products').then(setProducts);
+  };
+  useEffect(() => { load(); }, []);
+
+  const addItem = () => setForm({ ...form, items: [...form.items, { product_id: '', product_name: '', quantity: 1, unit_price: 0, tax_rate: 0 }] });
+  const removeItem = (i) => setForm({ ...form, items: form.items.filter((_, idx) => idx !== i) });
+  const updateItem = (i, field, value) => {
+    const items = [...form.items];
+    items[i] = { ...items[i], [field]: value };
+    if (field === 'product_id' && value) {
+      const p = products.find(p => p.id === value);
+      if (p) { items[i].product_name = p.name; items[i].unit_price = p.cost_price; }
+    }
+    setForm({ ...form, items });
+  };
+
+  const handleSave = async () => {
+    try {
+      await API.post('/purchase-orders', form);
+      setShowForm(false);
+      load();
+    } catch (err) { alert(err.message); }
+  };
+
+  const handleStatus = async (id, status) => {
+    await API.patch(`/purchase-orders/${id}/status`, { status });
+    load();
+  };
+
+  const itemsTotal = form.items.reduce((s, i) => s + (i.quantity * i.unit_price), 0);
+
+  return (
+    <div className="fade-in">
+      <div className="flex items-center justify-between mb-6">
+        <h1 className="text-2xl font-bold text-gray-800">🛒 Purchase Orders</h1>
+        <Btn onClick={() => { setForm({ supplier_id: '', order_date: new Date().toISOString().split('T')[0], items: [] }); setShowForm(true); }}>+ New Purchase Order</Btn>
+      </div>
+
+      {orders.length === 0 ? (
+        <Card><EmptyState icon="🛒" title="No purchase orders yet" description="Create your first purchase order." action={<Btn onClick={() => setShowForm(true)}>+ Create PO</Btn>} /></Card>
+      ) : (
+        <Card>
+          <table className="w-full text-sm">
+            <thead><tr className="border-b">
+              <th className="text-left py-2 text-gray-500 font-medium">PO #</th>
+              <th className="text-left py-2 text-gray-500 font-medium">Supplier</th>
+              <th className="text-left py-2 text-gray-500 font-medium">Date</th>
+              <th className="text-left py-2 text-gray-500 font-medium">Total</th>
+              <th className="text-left py-2 text-gray-500 font-medium">Status</th>
+              <th></th>
+            </tr></thead>
+            <tbody>
+              {orders.map(o => (
+                <tr key={o.id} className="border-b border-gray-50 hover:bg-gray-50">
+                  <td className="py-3 font-medium">{o.po_number}</td>
+                  <td>{o.supplier_name}</td>
+                  <td>{o.order_date}</td>
+                  <td className="font-medium">{fmt(o.total)}</td>
+                  <td><StatusBadge status={o.status} /></td>
+                  <td className="text-right">
+                    {o.status === 'draft' && <Btn variant="secondary" size="sm" onClick={() => handleStatus(o.id, 'confirmed')}>Confirm</Btn>}
+                    {o.status === 'confirmed' && <Btn variant="secondary" size="sm" onClick={() => handleStatus(o.id, 'received')}>Receive</Btn>}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Card>
+      )}
+
+      {showForm && (
+        <Modal title="New Purchase Order" onClose={() => setShowForm(false)}>
+          <div className="space-y-4">
+            <Select label="Supplier" value={form.supplier_id} onChange={e => setForm({...form, supplier_id: e.target.value})}
+              options={[{value:'',label:'Select supplier...'}, ...suppliers.map(s => ({value:s.id, label:s.name}))]} />
+            <Input label="Order Date" type="date" value={form.order_date} onChange={e => setForm({...form, order_date: e.target.value})} />
+            <div>
+              <div className="flex items-center justify-between mb-2">
+                <label className="text-sm font-medium text-gray-700">Line Items</label>
+                <Btn variant="ghost" size="sm" onClick={addItem}>+ Add Item</Btn>
+              </div>
+              {form.items.map((item, i) => (
+                <div key={i} className="flex gap-2 mb-2 items-end">
+                  <div className="flex-1">
+                    <select className="w-full border rounded-lg px-2 py-1.5 text-sm" value={item.product_id} onChange={e => updateItem(i, 'product_id', e.target.value)}>
+                      <option value="">Select product...</option>
+                      {products.map(p => <option key={p.id} value={p.id}>{p.name} ({fmt(p.cost_price)})</option>)}
+                    </select>
+                  </div>
+                  <input type="number" className="w-16 border rounded-lg px-2 py-1.5 text-sm" placeholder="Qty" value={item.quantity} onChange={e => updateItem(i, 'quantity', parseFloat(e.target.value)||0)} />
+                  <input type="number" className="w-24 border rounded-lg px-2 py-1.5 text-sm" placeholder="Price" value={item.unit_price} onChange={e => updateItem(i, 'unit_price', parseFloat(e.target.value)||0)} />
+                  <span className="text-sm text-gray-500 w-20 text-right">{fmt(item.quantity * item.unit_price)}</span>
+                  <button onClick={() => removeItem(i)} className="text-red-400 hover:text-red-600">✕</button>
+                </div>
+              ))}
+              <div className="text-right font-semibold mt-2">Total: {fmt(itemsTotal)}</div>
+            </div>
+          </div>
+          <div className="flex gap-3 mt-6">
+            <Btn variant="secondary" onClick={() => setShowForm(false)}>Cancel</Btn>
+            <Btn onClick={handleSave} disabled={!form.supplier_id || form.items.length === 0}>Create PO</Btn>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════
+//  INVOICES
+// ═══════════════════════════════════════════════════════════════════
+function InvoicesPage() {
+  const [invoices, setInvoices] = useState([]);
+  const [tab, setTab] = useState('outbound');
+  const [showForm, setShowForm] = useState(false);
+  const [customers, setCustomers] = useState([]);
+  const [suppliers, setSuppliers] = useState([]);
+  const [form, setForm] = useState({});
+
+  const load = () => {
+    API.get('/accounting/invoices').then(setInvoices);
+    API.get('/customers').then(setCustomers);
+    API.get('/suppliers').then(setSuppliers);
+  };
+  useEffect(() => { load(); }, []);
+
+  const filtered = invoices.filter(i => i.direction === tab);
+
+  const handleCreateOutbound = async () => {
+    try {
+      const cust = customers.find(c => c.id === form.customer_id);
+      await API.post('/accounting/invoices/outbound', {
+        ...form,
+        customer_name: cust?.name || '',
+        items: [{ quantity: 1, unit_price: parseFloat(form.total) || 0, tax_rate: 0 }],
+      });
+      setShowForm(false);
+      load();
+    } catch (err) { alert(err.message); }
+  };
+
+  const handleCreateInbound = async () => {
+    try {
+      const supp = suppliers.find(s => s.id === form.supplier_id);
+      await API.post('/accounting/invoices/inbound', {
+        ...form,
+        supplier_name: supp?.name || '',
+      });
+      setShowForm(false);
+      load();
+    } catch (err) { alert(err.message); }
+  };
+
+  const markPaid = async (id) => {
+    await API.patch(`/accounting/invoices/${id}/status`, { status: 'paid' });
+    load();
+  };
+
+  return (
+    <div className="fade-in">
+      <div className="flex items-center justify-between mb-6">
+        <h1 className="text-2xl font-bold text-gray-800">📄 Invoices</h1>
+        <Btn onClick={() => { setForm({ invoice_date: new Date().toISOString().split('T')[0] }); setShowForm(true); }}>+ New Invoice</Btn>
+      </div>
+
+      <div className="flex gap-2 mb-4">
+        <Btn variant={tab==='outbound' ? 'primary' : 'secondary'} size="sm" onClick={() => setTab('outbound')}>Customer Invoices (AR)</Btn>
+        <Btn variant={tab==='inbound' ? 'primary' : 'secondary'} size="sm" onClick={() => setTab('inbound')}>Vendor Invoices (AP)</Btn>
+      </div>
+
+      <Card>
+        {filtered.length === 0 ? (
+          <EmptyState icon="📄" title={`No ${tab} invoices yet`} description="Create your first invoice." />
+        ) : (
+          <table className="w-full text-sm">
+            <thead><tr className="border-b">
+              <th className="text-left py-2 text-gray-500 font-medium">Invoice #</th>
+              <th className="text-left py-2 text-gray-500 font-medium">{tab === 'outbound' ? 'Customer' : 'Supplier'}</th>
+              <th className="text-left py-2 text-gray-500 font-medium">Date</th>
+              <th className="text-left py-2 text-gray-500 font-medium">Total</th>
+              <th className="text-left py-2 text-gray-500 font-medium">Status</th>
+              <th></th>
+            </tr></thead>
+            <tbody>
+              {filtered.map(inv => (
+                <tr key={inv.id} className="border-b border-gray-50 hover:bg-gray-50">
+                  <td className="py-3 font-medium">{inv.invoice_number}</td>
+                  <td>{inv.partner_name}</td>
+                  <td>{inv.invoice_date}</td>
+                  <td className="font-medium">{fmt(inv.total)}</td>
+                  <td><StatusBadge status={inv.status} /></td>
+                  <td className="text-right">
+                    {inv.status !== 'paid' && inv.status !== 'cancelled' && (
+                      <Btn variant="success" size="sm" onClick={() => markPaid(inv.id)}>Mark Paid</Btn>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </Card>
+
+      {showForm && (
+        <Modal title={`New ${tab === 'outbound' ? 'Customer' : 'Vendor'} Invoice`} onClose={() => setShowForm(false)}>
+          <div className="space-y-4">
+            {tab === 'outbound' ? (
+              <Select label="Customer" value={form.customer_id || ''} onChange={e => setForm({...form, customer_id: e.target.value})}
+                options={[{value:'',label:'Select...'}, ...customers.map(c => ({value:c.id, label:c.name}))]} />
+            ) : (
+              <Select label="Supplier" value={form.supplier_id || ''} onChange={e => setForm({...form, supplier_id: e.target.value})}
+                options={[{value:'',label:'Select...'}, ...suppliers.map(s => ({value:s.id, label:s.name}))]} />
+            )}
+            {tab === 'inbound' && <Input label="Vendor Invoice #" value={form.invoice_number || ''} onChange={e => setForm({...form, invoice_number: e.target.value})} placeholder="e.g. VND-12345" />}
+            <Input label="Invoice Date" type="date" value={form.invoice_date || ''} onChange={e => setForm({...form, invoice_date: e.target.value})} />
+            <Input label="Due Date" type="date" value={form.due_date || ''} onChange={e => setForm({...form, due_date: e.target.value})} />
+            <Input label="Total Amount" type="number" value={form.total || ''} onChange={e => setForm({...form, total: parseFloat(e.target.value)||0})} placeholder="0.00" />
+          </div>
+          <div className="flex gap-3 mt-6">
+            <Btn variant="secondary" onClick={() => setShowForm(false)}>Cancel</Btn>
+            <Btn onClick={tab === 'outbound' ? handleCreateOutbound : handleCreateInbound}>Create Invoice</Btn>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════
+//  JOURNAL ENTRIES
+// ═══════════════════════════════════════════════════════════════════
+function JournalPage() {
+  const [entries, setEntries] = useState([]);
+  const [detail, setDetail] = useState(null);
+  const load = () => API.get('/accounting/journal-entries').then(setEntries);
+  useEffect(() => { load(); }, []);
+
+  const showDetail = async (id) => {
+    const data = await API.get(`/accounting/journal-entries/${id}`);
+    setDetail(data);
+  };
+
+  return (
+    <div className="fade-in">
+      <h1 className="text-2xl font-bold text-gray-800 mb-6">📒 Journal Entries</h1>
+      {entries.length === 0 ? (
+        <Card><EmptyState icon="📒" title="No journal entries yet" description="Journal entries are auto-created when you post invoices." /></Card>
+      ) : (
+        <Card>
+          <table className="w-full text-sm">
+            <thead><tr className="border-b">
+              <th className="text-left py-2 text-gray-500 font-medium">Entry #</th>
+              <th className="text-left py-2 text-gray-500 font-medium">Date</th>
+              <th className="text-left py-2 text-gray-500 font-medium">Description</th>
+              <th className="text-left py-2 text-gray-500 font-medium">Source</th>
+              <th className="text-left py-2 text-gray-500 font-medium">Status</th>
+            </tr></thead>
+            <tbody>
+              {entries.map(je => (
+                <tr key={je.id} className="border-b border-gray-50 hover:bg-gray-50 cursor-pointer" onClick={() => showDetail(je.id)}>
+                  <td className="py-3 font-medium">{je.entry_number}</td>
+                  <td>{je.entry_date}</td>
+                  <td>{je.description}</td>
+                  <td><Badge>{je.source_type}</Badge></td>
+                  <td>{je.posted ? <Badge color="green">Posted</Badge> : <Badge>Draft</Badge>}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Card>
+      )}
+
+      {detail && (
+        <Modal title={`Journal Entry ${detail.entry_number}`} onClose={() => setDetail(null)}>
+          <div className="text-sm mb-4">
+            <span className="text-gray-500">Date:</span> {detail.entry_date} &middot; <span className="text-gray-500">Source:</span> {detail.source_type}
+          </div>
+          <table className="w-full text-sm">
+            <thead><tr className="border-b"><th className="text-left py-2">Account</th><th className="text-right py-2">Debit</th><th className="text-right py-2">Credit</th></tr></thead>
+            <tbody>
+              {(detail.lines || []).map((l, i) => (
+                <tr key={i} className="border-b border-gray-50">
+                  <td className="py-2">{l.account_code} — {l.account_name}</td>
+                  <td className="text-right">{l.debit > 0 ? fmt(l.debit) : ''}</td>
+                  <td className="text-right">{l.credit > 0 ? fmt(l.credit) : ''}</td>
+                </tr>
+              ))}
+            </tbody>
+            <tfoot><tr className="font-semibold border-t">
+              <td className="py-2">Total</td>
+              <td className="text-right">{fmt((detail.lines||[]).reduce((s,l) => s+l.debit, 0))}</td>
+              <td className="text-right">{fmt((detail.lines||[]).reduce((s,l) => s+l.credit, 0))}</td>
+            </tr></tfoot>
+          </table>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════
+//  REPORTS (Trial Balance, AR, AP, Balance Sheet)
+// ═══════════════════════════════════════════════════════════════════
+function ReportsPage() {
+  const [tab, setTab] = useState('trial-balance');
+  const [data, setData] = useState(null);
+
+  useEffect(() => {
+    setData(null);
+    const endpoints = {
+      'trial-balance': '/accounting/reports/trial-balance',
+      'ar': '/accounting/reports/accounts-receivable',
+      'ap': '/accounting/reports/accounts-payable',
+      'balance-sheet': '/accounting/reports/balance-sheet',
+    };
+    API.get(endpoints[tab]).then(setData).catch(console.error);
+  }, [tab]);
+
+  return (
+    <div className="fade-in">
+      <h1 className="text-2xl font-bold text-gray-800 mb-6">📈 Reports</h1>
+      <div className="flex gap-2 mb-4">
+        {[['trial-balance','Trial Balance'],['ar','Accounts Receivable'],['ap','Accounts Payable'],['balance-sheet','Balance Sheet']].map(([id,label]) => (
+          <Btn key={id} variant={tab===id ? 'primary' : 'secondary'} size="sm" onClick={() => setTab(id)}>{label}</Btn>
+        ))}
+      </div>
+
+      <Card>
+        {!data ? <div className="text-gray-400">Loading...</div> : (
+          <>
+            {tab === 'trial-balance' && (
+              Array.isArray(data) && data.length === 0
+                ? <EmptyState icon="📈" title="No data yet" description="Post some invoices to see your trial balance." />
+                : <table className="w-full text-sm">
+                    <thead><tr className="border-b"><th className="text-left py-2">Code</th><th className="text-left py-2">Account</th><th className="text-left py-2">Type</th><th className="text-right py-2">Debit</th><th className="text-right py-2">Credit</th><th className="text-right py-2">Balance</th></tr></thead>
+                    <tbody>
+                      {(data || []).map((r, i) => (
+                        <tr key={i} className="border-b border-gray-50">
+                          <td className="py-2 font-medium">{r.account_code}</td>
+                          <td>{r.account_name}</td>
+                          <td><Badge>{r.account_type}</Badge></td>
+                          <td className="text-right">{fmt(r.total_debit)}</td>
+                          <td className="text-right">{fmt(r.total_credit)}</td>
+                          <td className="text-right font-medium">{fmt(r.balance)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+            )}
+
+            {(tab === 'ar' || tab === 'ap') && (
+              data.items?.length === 0
+                ? <EmptyState icon={tab === 'ar' ? '📥' : '📤'} title={`No open ${tab === 'ar' ? 'receivables' : 'payables'}`} description="All settled!" />
+                : <>
+                    <div className="mb-4 p-4 bg-gray-50 rounded-lg">
+                      <span className="text-gray-500 text-sm">Total Outstanding: </span>
+                      <span className="text-xl font-bold">{fmt(data.total_outstanding)}</span>
+                    </div>
+                    <table className="w-full text-sm">
+                      <thead><tr className="border-b"><th className="text-left py-2">Invoice #</th><th className="text-left py-2">Partner</th><th className="text-left py-2">Due Date</th><th className="text-right py-2">Total</th><th className="text-right py-2">Outstanding</th><th className="text-left py-2">Status</th></tr></thead>
+                      <tbody>{(data.items || []).map((r, i) => (
+                        <tr key={i} className="border-b border-gray-50">
+                          <td className="py-2 font-medium">{r.invoice_number}</td>
+                          <td>{r.partner_name}</td>
+                          <td>{r.due_date}</td>
+                          <td className="text-right">{fmt(r.total)}</td>
+                          <td className="text-right font-medium">{fmt(r.outstanding)}</td>
+                          <td><StatusBadge status={r.status} /></td>
+                        </tr>
+                      ))}</tbody>
+                    </table>
+                  </>
+            )}
+
+            {tab === 'balance-sheet' && (
+              !data.assets ? <EmptyState icon="📊" title="No financial data" description="Post transactions to generate your balance sheet." /> :
+              <div className="space-y-6">
+                {[['Assets', data.assets, 'blue'], ['Liabilities', data.liabilities, 'red'], ['Equity', data.equity, 'purple']].map(([title, section, color]) => (
+                  <div key={title}>
+                    <h3 className="font-semibold text-gray-700 mb-2">{title}</h3>
+                    {section.items.length === 0 ? <div className="text-sm text-gray-400">No entries</div> : (
+                      <table className="w-full text-sm mb-2">
+                        <tbody>{section.items.map((r, i) => (
+                          <tr key={i} className="border-b border-gray-50">
+                            <td className="py-1.5">{r.account_code} — {r.account_name}</td>
+                            <td className="text-right font-medium">{fmt(Math.abs(r.balance))}</td>
+                          </tr>
+                        ))}</tbody>
+                      </table>
+                    )}
+                    <div className="text-right font-semibold border-t pt-1">Total {title}: {fmt(section.total)}</div>
+                  </div>
+                ))}
+                {data.net_income > 0 && <div className="p-3 bg-emerald-50 rounded-lg text-right">Net Income: <span className="font-bold">{fmt(data.net_income)}</span></div>}
+              </div>
+            )}
+          </>
+        )}
+      </Card>
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════
+//  MAIN APP
+// ═══════════════════════════════════════════════════════════════════
+function MainApp() {
+  const { page } = useContext(AppContext);
+  const pages = {
+    'dashboard': DashboardPage,
+    'customers': CustomersPage,
+    'suppliers': SuppliersPage,
+    'products': ProductsPage,
+    'sales-orders': SalesOrdersPage,
+    'purchase-orders': PurchaseOrdersPage,
+    'invoices': InvoicesPage,
+    'journal': JournalPage,
+    'reports': ReportsPage,
+  };
+  const PageComponent = pages[page] || DashboardPage;
+  return (
+    <div className="flex">
+      <Sidebar />
+      <main className="ml-60 flex-1 p-8 min-h-screen">
+        <PageComponent />
+      </main>
+    </div>
+  );
+}
+
+function App() {
+  return (
+    <AppProvider>
+      <AppContent />
+    </AppProvider>
+  );
+}
+
+function AppContent() {
+  const { user, tenant, page } = useContext(AppContext);
+  if (!user) return <AuthPage />;
+  if (!tenant?.setup_completed || page === 'onboarding') return <OnboardingPage />;
+  return <MainApp />;
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>
